@@ -1,0 +1,251 @@
+import os
+import gc
+import sys
+import time
+import logging
+import torch
+import torch.optim as optim
+from tensorboardX import SummaryWriter
+
+from utils import CompoundLoss, mask_to_color
+from dataloader.hv_dataloader import build_dataloaders
+
+
+def setup_logger(snapshot_path):
+    logger = logging.getLogger()
+    logger.setLevel(logging.INFO)
+    if logger.hasHandlers():
+        logger.handlers.clear()
+
+    formatter = logging.Formatter("[%(asctime)s.%(msecs)03d] %(message)s", datefmt="%H:%M:%S")
+
+    file_handler = logging.FileHandler(os.path.join(snapshot_path, "log.txt"))
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(formatter)
+    logger.addHandler(console_handler)
+
+
+def trainer_hepaticvessel(model, config):
+    snapshot_path = config.OUTPUT_DIR
+    os.makedirs(snapshot_path, exist_ok=True)
+    setup_logger(snapshot_path)
+    logging.info(str(config))
+
+    device = next(model.parameters()).device
+    use_amp = device.type == "cuda"
+    if use_amp:
+        logging.info(f"Using GPU: {torch.cuda.get_device_name(0)}")
+    else:
+        logging.warning("WARNING: CUDA is NOT available! Running on CPU!")
+
+    train_loader, val_loader = build_dataloaders(
+        dataset_root=config.DATA.ROOT_PATH,
+        batch_size=config.DATA.BATCH_SIZE,
+        num_workers=config.DATA.NUM_WORKERS,
+        mode=config.DATA.MODE,
+        img_size=config.DATA.IMG_SIZE,
+        seed=config.SEED,
+    )
+
+    criterion = CompoundLoss(
+        n_classes=config.MODEL.NUM_CLASSES,
+        weights=config.LOSS.CLASS_WEIGHTS,
+        alpha=config.LOSS.ALPHA,
+        beta=config.LOSS.BETA,
+    ).to(device)
+
+    optimizer = optim.Adam(
+        model.parameters(),
+        lr=config.TRAIN.BASE_LR,
+        betas=config.TRAIN.OPTIMIZER.BETAS,
+        eps=config.TRAIN.OPTIMIZER.EPS,
+        weight_decay=config.TRAIN.WEIGHT_DECAY,
+    )
+
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    start_epoch = 0
+    iter_num = 0
+    best_val_dice = 0.0
+
+    if config.MODEL.RESUME and os.path.isfile(config.MODEL.RESUME):
+        logging.info(f"Loading checkpoint from {config.MODEL.RESUME}")
+        checkpoint = torch.load(config.MODEL.RESUME, map_location="cpu", weights_only=False)
+        model.load_state_dict(checkpoint["model_state_dict"])
+        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if "scaler_state_dict" in checkpoint and use_amp:
+            scaler.load_state_dict(checkpoint["scaler_state_dict"])
+        start_epoch = checkpoint["epoch"] + 1
+        iter_num = checkpoint.get("iter_num", start_epoch * len(train_loader))
+        best_val_dice = checkpoint.get("best_val_dice", 0.0)
+
+        del checkpoint
+        gc.collect()
+        if use_amp:
+            torch.cuda.empty_cache()
+
+        logging.info(
+            f"Resumed from epoch {start_epoch} | best_val_dice: {best_val_dice:.4f}"
+        )
+
+    writer = SummaryWriter(os.path.join(snapshot_path, "log"))
+    max_epoch = config.TRAIN.EPOCHS
+    num_batches = len(train_loader)
+    max_iterations = max_epoch * num_batches
+    ds_weights = config.LOSS.DEEP_SUPERVISION_WEIGHTS
+
+    logging.info(
+        f"{num_batches} iterations per epoch | {max_iterations} max iterations"
+    )
+    sys.stdout.flush()
+
+    for epoch_num in range(start_epoch, max_epoch):
+        model.train()
+        epoch_loss = torch.zeros(1, device=device)
+        epoch_start_time = time.time()
+
+        for i_batch, sampled_batch in enumerate(train_loader):
+            image_batch = sampled_batch["image"].to(device, non_blocking=True)
+            mask_batch = sampled_batch["mask"].to(device, non_blocking=True)
+
+            optimizer.zero_grad(set_to_none=True)
+
+            with torch.amp.autocast("cuda", enabled=use_amp):
+                out2, out3, out4, out5 = model(image_batch)
+
+                loss2, ce2, dice2, fg_dice2 = criterion(out2, mask_batch)
+                loss3, _, _, _ = criterion(out3, mask_batch)
+                loss4, _, _, _ = criterion(out4, mask_batch)
+                loss5, _, _, _ = criterion(out5, mask_batch)
+
+                # out5 is FIBlock2 (stride 4) and out4 is FIBlock1 (stride 8)
+                loss = (
+                    ds_weights[0] * loss2
+                    + ds_weights[1] * loss3
+                    + ds_weights[2] * loss5
+                    + ds_weights[3] * loss4
+                )
+
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+
+            lr_ = config.TRAIN.BASE_LR * max(0.0, 1.0 - iter_num / max_iterations) ** 0.9
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = lr_
+
+            iter_num += 1
+            epoch_loss += loss.detach()
+
+            if i_batch == 0 or (i_batch + 1) % 100 == 0 or (i_batch + 1) == num_batches:
+                loss_val = loss.item()
+                v_dice = fg_dice2[0].item()
+                t_dice = fg_dice2[1].item()
+                elapsed = time.time() - epoch_start_time
+
+                writer.add_scalar("train/lr", lr_, iter_num)
+                writer.add_scalar("train/total_loss", loss_val, iter_num)
+                writer.add_scalar("train/vessel_dice", v_dice, iter_num)
+                writer.add_scalar("train/tumor_dice", t_dice, iter_num)
+
+                logging.info(
+                    f"Epoch [{epoch_num + 1}/{max_epoch}] | "
+                    f"Iter [{i_batch + 1}/{num_batches}] ({elapsed:.1f}s) | "
+                    f"Loss: {loss_val:.4f} | Vessel: {v_dice:.4f} | Tumor: {t_dice:.4f}"
+                )
+                sys.stdout.flush()
+
+            if iter_num % 300 == 0:
+                with torch.no_grad():
+                    img_vis = image_batch[0, 1:2, :, :].detach().cpu()
+                    img_vis = (img_vis - img_vis.min()) / (
+                        img_vis.max() - img_vis.min() + 1e-8
+                    )
+                    writer.add_image("train/Image", img_vis, iter_num)
+
+                    pred_mask = torch.argmax(
+                        torch.softmax(out2[0].detach(), dim=0), dim=0
+                    )
+                    writer.add_image(
+                        "train/Prediction", mask_to_color(pred_mask).cpu(), iter_num
+                    )
+                    writer.add_image(
+                        "train/GroundTruth",
+                        mask_to_color(mask_batch[0]).cpu(),
+                        iter_num,
+                    )
+
+        avg_epoch_loss = (epoch_loss / num_batches).item()
+
+        model.eval()
+        val_loss_sum = torch.zeros(1, device=device)
+        val_vessel_sum = torch.zeros(1, device=device)
+        val_tumor_sum = torch.zeros(1, device=device)
+
+        with torch.no_grad():
+            for val_batch in val_loader:
+                val_img = val_batch["image"].to(device, non_blocking=True)
+                val_mask = val_batch["mask"].to(device, non_blocking=True)
+
+                with torch.amp.autocast("cuda", enabled=use_amp):
+                    pred0, pred1 = model(val_img)
+                    ensemble_logits = 0.5 * (pred0 + pred1)
+                    v_loss, _, _, v_fg_dice = criterion(ensemble_logits, val_mask)
+
+                val_loss_sum += v_loss.detach()
+                val_vessel_sum += v_fg_dice[0]
+                val_tumor_sum += v_fg_dice[1]
+
+        num_val = max(1, len(val_loader))
+        mean_val_loss = (val_loss_sum / num_val).item()
+        mean_val_vessel = (val_vessel_sum / num_val).item()
+        mean_val_tumor = (val_tumor_sum / num_val).item()
+        mean_val_fg = 0.5 * (mean_val_vessel + mean_val_tumor)
+
+        writer.add_scalar("val/loss", mean_val_loss, epoch_num + 1)
+        writer.add_scalar("val/vessel_dice", mean_val_vessel, epoch_num + 1)
+        writer.add_scalar("val/tumor_dice", mean_val_tumor, epoch_num + 1)
+        writer.add_scalar("val/mean_fg_dice", mean_val_fg, epoch_num + 1)
+
+        total_epoch_time = (time.time() - epoch_start_time) / 60.0
+        logging.info(
+            f"==> Epoch [{epoch_num + 1}/{max_epoch}] ({total_epoch_time:.1f} min) | "
+            f"Train Loss: {avg_epoch_loss:.4f} | "
+            f"Val Loss: {mean_val_loss:.4f} | "
+            f"Val Vessel Dice: {mean_val_vessel:.4f} | "
+            f"Val Tumor Dice: {mean_val_tumor:.4f}"
+        )
+        sys.stdout.flush()
+
+        checkpoint_payload = {
+            "epoch": epoch_num,
+            "iter_num": iter_num,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "scaler_state_dict": scaler.state_dict(),
+            "best_val_dice": best_val_dice,
+        }
+
+        if mean_val_vessel > best_val_dice:
+            best_val_dice = mean_val_vessel
+            checkpoint_payload["best_val_dice"] = best_val_dice
+            best_path = os.path.join(snapshot_path, "best_model.pth")
+            torch.save(checkpoint_payload, best_path)
+            logging.info(
+                f"--> New best model saved! Vessel Dice: {best_val_dice:.4f}"
+            )
+
+        latest_path = os.path.join(snapshot_path, "latest_checkpoint.pth")
+        torch.save(checkpoint_payload, latest_path)
+
+        if (epoch_num + 1) % config.SAVE_FREQ == 0:
+            periodic_path = os.path.join(
+                snapshot_path, f"epoch_{epoch_num + 1}.pth"
+            )
+            torch.save(checkpoint_payload, periodic_path)
+
+    writer.close()
+    return "Training Finished!"

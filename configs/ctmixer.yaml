@@ -1,0 +1,23 @@
+DATA:
+  DATASET: "HepaticVessel"
+  ROOT_PATH: "./dataset/HepaticVessel_Preprocessed_352"
+  IMG_SIZE: 352
+  BATCH_SIZE: 8
+  NUM_WORKERS: 0
+  MODE: "2.5d"
+
+MODEL:
+  NAME: "ctmixer"
+  NUM_CLASSES: 3
+  PRETRAIN_CKPT: "./pretrained_ckpt/pvt_v2_b2.pth"
+  DROP_PATH_RATE: 0.1
+  CTMIXER:
+    EMBED_DIM: [64, 128, 320, 512]
+    DEPTHS: [3, 4, 6, 3]
+    NUM_HEADS: [1, 2, 5, 8]
+
+TRAIN:
+  EPOCHS: 150
+  BASE_LR: 0.001
+
+OUTPUT_DIR: "./outputs/CTMixer"

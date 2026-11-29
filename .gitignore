@@ -1,0 +1,45 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+.conda/
+
+# Datasets & Medical Volumes
+dataset/
+*.nii
+*.nii.gz
+
+# Model Checkpoints & Pretrained Weights (>100MB GitHub limit)
+*.pth
+*.pt
+*.ckpt
+models/*
+!models/.gitkeep
+pretrained_ckpt/*
+!pretrained_ckpt/.gitkeep
+
+# Training & Evaluation Outputs (keep lightweight evaluation logs/metrics)
+outputs/*
+!outputs/CTMixer/
+outputs/CTMixer/*
+!outputs/CTMixer/test_log/
+outputs/CTMixer/test_log/*
+!outputs/CTMixer/test_log/eval_val.txt
+!outputs/CTMixer/test_log/eval_val_metrics.csv
+!outputs/CTMixer/test_log/eval_val_summary.json
+events.out.tfevents.*
+
+# IDEs & OS files
+.vscode/
+.idea/
+.DS_Store
+._*
+Thumbs.db

@@ -1,0 +1,169 @@
+{
+  "checkpoint": "models/best_model_20_tr1.pth",
+  "epoch_trained": 20,
+  "checkpoint_epoch_idx": 19,
+  "checkpoint_2d_slice_val_vessel_dice": 0.2211,
+  "num_val_volumes": 61,
+  "vessel_dice": {
+    "mean": 0.5353,
+    "std": 0.1136,
+    "median": 0.538,
+    "min": 0.1209,
+    "q25": 0.4616,
+    "q75": 0.614,
+    "max": 0.7406
+  },
+  "vessel_hd95_mm": {
+    "mean": 16.8952,
+    "std": 8.445,
+    "median": 15.35,
+    "min": 4.45,
+    "q25": 11.05,
+    "q75": 21.46,
+    "max": 42.56
+  },
+  "tumor_dice": {
+    "mean": 0.3366,
+    "std": 0.2985,
+    "median": 0.3619,
+    "min": 0.0,
+    "q25": 0.022,
+    "q75": 0.6217,
+    "max": 0.8868
+  },
+  "tumor_hd95_mm": {
+    "mean": 82.2525,
+    "std": 47.6703,
+    "median": 84.34,
+    "min": 0.0,
+    "q25": 50.02,
+    "q75": 113.49,
+    "max": 180.13
+  },
+  "mean_dice": {
+    "mean": 0.4359,
+    "std": 0.1629,
+    "median": 0.4117,
+    "min": 0.1698,
+    "q25": 0.2947,
+    "q75": 0.5877,
+    "max": 0.7504
+  },
+  "mean_hd95_mm": {
+    "mean": 49.5739,
+    "std": 23.4966,
+    "median": 50.31,
+    "min": 8.58,
+    "q25": 33.895,
+    "q75": 65.41,
+    "max": 95.705
+  },
+  "zero_tumor_dice_cases": 11,
+  "near_zero_tumor_dice_lt_0_05": 17,
+  "strong_tumor_dice_ge_0_60": 16,
+  "strong_vessel_dice_ge_0_60": 20,
+  "top5_mean_dice": [
+    {
+      "idx": 43,
+      "case": "hepaticvessel_089",
+      "vessel_dice": 0.614,
+      "vessel_hd95_mm": 21.46,
+      "tumor_dice": 0.8868,
+      "tumor_hd95_mm": 59.62,
+      "mean_dice": 0.7504,
+      "mean_hd95_mm": 40.54
+    },
+    {
+      "idx": 54,
+      "case": "hepaticvessel_305",
+      "vessel_dice": 0.605,
+      "vessel_hd95_mm": 13.67,
+      "tumor_dice": 0.8279,
+      "tumor_hd95_mm": 4.33,
+      "mean_dice": 0.7164,
+      "mean_hd95_mm": 9.0
+    },
+    {
+      "idx": 27,
+      "case": "hepaticvessel_356",
+      "vessel_dice": 0.538,
+      "vessel_hd95_mm": 15.86,
+      "tumor_dice": 0.8414,
+      "tumor_hd95_mm": 5.75,
+      "mean_dice": 0.6897,
+      "mean_hd95_mm": 10.805
+    },
+    {
+      "idx": 20,
+      "case": "hepaticvessel_098",
+      "vessel_dice": 0.6299,
+      "vessel_hd95_mm": 10.75,
+      "tumor_dice": 0.7486,
+      "tumor_hd95_mm": 113.49,
+      "mean_dice": 0.6892,
+      "mean_hd95_mm": 62.12
+    },
+    {
+      "idx": 7,
+      "case": "hepaticvessel_443",
+      "vessel_dice": 0.6558,
+      "vessel_hd95_mm": 7.8,
+      "tumor_dice": 0.6646,
+      "tumor_hd95_mm": 76.18,
+      "mean_dice": 0.6602,
+      "mean_hd95_mm": 41.99
+    }
+  ],
+  "bottom5_mean_dice": [
+    {
+      "idx": 38,
+      "case": "hepaticvessel_211",
+      "vessel_dice": 0.3395,
+      "vessel_hd95_mm": 23.89,
+      "tumor_dice": 0.0,
+      "tumor_hd95_mm": 150.77,
+      "mean_dice": 0.1698,
+      "mean_hd95_mm": 87.33
+    },
+    {
+      "idx": 61,
+      "case": "hepaticvessel_142",
+      "vessel_dice": 0.3954,
+      "vessel_hd95_mm": 30.39,
+      "tumor_dice": 0.0039,
+      "tumor_hd95_mm": 135.47,
+      "mean_dice": 0.1997,
+      "mean_hd95_mm": 82.93
+    },
+    {
+      "idx": 17,
+      "case": "hepaticvessel_422",
+      "vessel_dice": 0.3288,
+      "vessel_hd95_mm": 31.2,
+      "tumor_dice": 0.0804,
+      "tumor_hd95_mm": 109.13,
+      "mean_dice": 0.2046,
+      "mean_hd95_mm": 70.165
+    },
+    {
+      "idx": 40,
+      "case": "hepaticvessel_039",
+      "vessel_dice": 0.4111,
+      "vessel_hd95_mm": 19.08,
+      "tumor_dice": 0.0,
+      "tumor_hd95_mm": 93.1,
+      "mean_dice": 0.2055,
+      "mean_hd95_mm": 56.09
+    },
+    {
+      "idx": 4,
+      "case": "hepaticvessel_300",
+      "vessel_dice": 0.44,
+      "vessel_hd95_mm": 17.66,
+      "tumor_dice": 0.0,
+      "tumor_hd95_mm": 67.11,
+      "mean_dice": 0.22,
+      "mean_hd95_mm": 42.385
+    }
+  ]
+}
