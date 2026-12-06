@@ -230,16 +230,28 @@ class CTMixer(nn.Module):
 
     def load(self, config):
         pretrained_path = config.MODEL.PRETRAIN_CKPT
+        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        pretrained_dict = None
+
         if pretrained_path and os.path.isfile(pretrained_path):
             print(f"Loading PVT-v2 pretrained weights from: {pretrained_path}")
-            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
             pretrained_dict = torch.load(pretrained_path, map_location=device, weights_only=False)
+        else:
+            pvt_url = "https://github.com/whai362/PVT/releases/download/v2/pvt_v2_b2.pth"
+            try:
+                print(f"Local PVT-v2 checkpoint not found; downloading from {pvt_url} ...")
+                pretrained_dict = torch.hub.load_state_dict_from_url(
+                    pvt_url, map_location=device, progress=True
+                )
+            except Exception as e:
+                print(f"Warning: Could not download PVT-v2 pretrained weights ({e}).")
+
+        if pretrained_dict is not None:
             model_dict = self.Encoder.state_dict()
             state_dict = {k: v for k, v in pretrained_dict.items() if k in model_dict.keys()}
             model_dict.update(state_dict)
             self.Encoder.load_state_dict(model_dict, strict=False)
-        else:
-            print("Skipping PVT-v2 pretrain load (checkpoint not specified or not found).")
+            print(f"Loaded {len(state_dict)} PVT-v2 pretrained tensors into Encoder.")
 
     def forward(self, x):
         if x.size()[1] == 1:

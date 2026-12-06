@@ -14,6 +14,12 @@ cv2.setNumThreads(0)
 cv2.ocl.setUseOpenCL(False)
 
 
+def window_and_normalize_ct(volume, hu_min=-100.0, hu_max=250.0):
+    vol = np.clip(volume, hu_min, hu_max)
+    denom = max(1e-6, float(hu_max - hu_min))
+    return (vol - hu_min) / denom
+
+
 def random_rot_flip(image, mask):
     k = np.random.randint(0, 4)
     image = np.rot90(image, k, axes=(0, 1))
@@ -32,6 +38,9 @@ class HepaticVesselDataset(Dataset):
         img_size=352,
         is_train=True,
         keep_empty_prob=0.2,
+        hu_min=-100.0,
+        hu_max=250.0,
+        tumor_oversample=2,
         transform=None,
     ):
         self.patient_records = patient_records
@@ -39,6 +48,9 @@ class HepaticVesselDataset(Dataset):
         self.img_size = img_size
         self.is_train = is_train
         self.keep_empty_prob = keep_empty_prob
+        self.hu_min = float(hu_min)
+        self.hu_max = float(hu_max)
+        self.tumor_oversample = max(1, int(tumor_oversample))
         self.transform = transform
 
         self.img_volumes = []
@@ -55,37 +67,46 @@ class HepaticVesselDataset(Dataset):
 
         case_id = os.path.basename(img_path).replace(".nii.gz", "").replace(".nii", "")
 
-        # Sequential read into RAM without keeping nibabel's internal cache
+        # Sequential read into RAM with soft-tissue CT windowing and [0, 1] normalization
         img_nii = nib.load(img_path, mmap=False)
-        img_vol = img_nii.get_fdata(caching="unchanged", dtype=np.float32).astype(np.float16)
+        raw_vol = img_nii.get_fdata(caching="unchanged", dtype=np.float32)
+        img_vol = window_and_normalize_ct(raw_vol, self.hu_min, self.hu_max).astype(np.float16)
 
         lbl_vol = None
         has_fg = None
+        has_tumor = None
         if lbl_path is not None and os.path.exists(lbl_path):
             lbl_nii = nib.load(lbl_path, mmap=False)
             lbl_vol = np.rint(lbl_nii.get_fdata(caching="unchanged", dtype=np.float32)).astype(np.uint8)
             has_fg = np.any(lbl_vol > 0, axis=(0, 1))
+            has_tumor = np.any(lbl_vol == 2, axis=(0, 1))
 
-        return idx, case_id, img_vol, lbl_vol, has_fg
+        return idx, case_id, img_vol, lbl_vol, has_fg, has_tumor
 
     def _preload_and_index(self):
         phase = "Train" if self.is_train else "Val"
         total = len(self.patient_records)
-        print(f">> [DataLoader] Preloading {phase} dataset ({total} volumes) truly into RAM...", flush=True)
+        print(
+            f">> [DataLoader] Preloading {phase} dataset ({total} volumes, "
+            f"HU window [{self.hu_min:.0f}, {self.hu_max:.0f}] -> [0, 1]) into RAM...",
+            flush=True,
+        )
 
         self.img_volumes = [None] * total
         self.lbl_volumes = [None] * total
         self.case_ids = [None] * total
         fg_flags = [None] * total
+        tumor_flags = [None] * total
 
         with ThreadPoolExecutor(max_workers=4) as executor:
-            for count, (idx, cid, img_v, lbl_v, has_fg) in enumerate(
+            for count, (idx, cid, img_v, lbl_v, has_fg, has_tm) in enumerate(
                 executor.map(self._load_single_patient, enumerate(self.patient_records)), 1
             ):
                 self.case_ids[idx] = cid
                 self.img_volumes[idx] = img_v
                 self.lbl_volumes[idx] = lbl_v
                 fg_flags[idx] = has_fg
+                tumor_flags[idx] = has_tm
                 if count % 50 == 0 or count == total:
                     print(f"   [{phase}] Loaded {count}/{total} volumes into RAM...", flush=True)
 
@@ -93,12 +114,16 @@ class HepaticVesselDataset(Dataset):
         for p_idx in range(total):
             img_vol = self.img_volumes[p_idx]
             has_fg = fg_flags[p_idx]
+            has_tm = tumor_flags[p_idx]
             num_slices = img_vol.shape[2]
 
             if has_fg is not None:
                 for z in range(num_slices):
                     if self.is_train:
-                        if has_fg[z] or rng.random() < self.keep_empty_prob:
+                        if has_tm is not None and has_tm[z]:
+                            for _ in range(self.tumor_oversample):
+                                self.slice_index_map.append((p_idx, z, num_slices))
+                        elif has_fg[z] or rng.random() < self.keep_empty_prob:
                             self.slice_index_map.append((p_idx, z, num_slices))
                     else:
                         self.slice_index_map.append((p_idx, z, num_slices))
@@ -213,6 +238,8 @@ def build_dataloaders(
     img_size=352,
     val_ratio=0.2,
     seed=42,
+    hu_min=-100.0,
+    hu_max=250.0,
     train_transform=None,
 ):
     train_recs, val_recs = split_patient_files(dataset_root, val_ratio=val_ratio, seed=seed)
@@ -222,6 +249,8 @@ def build_dataloaders(
         mode=mode,
         img_size=352 if img_size is None else img_size,
         is_train=True,
+        hu_min=hu_min,
+        hu_max=hu_max,
         transform=train_transform,
     )
     val_dataset = HepaticVesselDataset(
@@ -229,6 +258,8 @@ def build_dataloaders(
         mode=mode,
         img_size=352 if img_size is None else img_size,
         is_train=False,
+        hu_min=hu_min,
+        hu_max=hu_max,
         transform=None,
     )
 

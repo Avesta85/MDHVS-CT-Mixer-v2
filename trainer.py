@@ -35,6 +35,11 @@ def build_train_transform():
         img_aug, mask_aug = out["image"], out["mask"]
 
         if random.random() < 0.3:
+            scale = random.uniform(0.9, 1.1)
+            shift = random.uniform(-0.04, 0.04)
+            img_aug = img_aug * scale + shift
+
+        if random.random() < 0.3:
             img_std = float(np.std(img_aug))
             if img_std > 1e-6:
                 noise = np.random.normal(
@@ -42,6 +47,7 @@ def build_train_transform():
                 ).astype(np.float32)
                 img_aug = img_aug + noise
 
+        img_aug = np.clip(img_aug, 0.0, 1.0).astype(np.float32)
         return {"image": img_aug, "mask": mask_aug}
 
     return _transform
@@ -85,6 +91,8 @@ def trainer_hepaticvessel(model, config):
         mode=config.DATA.MODE,
         img_size=config.DATA.IMG_SIZE,
         seed=config.SEED,
+        hu_min=config.DATA.HU_MIN,
+        hu_max=config.DATA.HU_MAX,
         train_transform=train_transform,
     )
 
@@ -179,6 +187,7 @@ def trainer_hepaticvessel(model, config):
     total_sched_iters = max(1, max_iterations - schedule_start_iter)
     warmup_iters = config.TRAIN.WARMUP_EPOCHS * num_batches
     ds_weights = config.LOSS.DEEP_SUPERVISION_WEIGHTS
+    ds_weight_sum = max(1e-6, float(sum(ds_weights)))
 
     logging.info(
         f"{num_batches} iterations per epoch | {max_iterations} max iterations | "
@@ -222,7 +231,7 @@ def trainer_hepaticvessel(model, config):
                     + ds_weights[1] * loss3
                     + ds_weights[2] * loss5
                     + ds_weights[3] * loss4
-                )
+                ) / ds_weight_sum
 
             scaler.scale(loss).backward()
             scaler.step(optimizer)
@@ -235,17 +244,20 @@ def trainer_hepaticvessel(model, config):
                 loss_val = loss.item()
                 v_dice = fg_dice2[0].item()
                 t_dice = fg_dice2[1].item()
+                has_t = bool((mask_batch == 2).any().item())
+                t_str = f"{t_dice:.4f}" if has_t else "empty"
                 elapsed = time.time() - epoch_start_time
 
                 writer.add_scalar("train/lr", lr_, iter_num)
                 writer.add_scalar("train/total_loss", loss_val, iter_num)
                 writer.add_scalar("train/vessel_dice", v_dice, iter_num)
-                writer.add_scalar("train/tumor_dice", t_dice, iter_num)
+                if has_t:
+                    writer.add_scalar("train/tumor_dice", t_dice, iter_num)
 
                 logging.info(
                     f"Epoch [{epoch_num + 1}/{max_epoch}] | "
                     f"Iter [{i_batch + 1}/{num_batches}] ({elapsed:.1f}s) | "
-                    f"Loss: {loss_val:.4f} | Vessel: {v_dice:.4f} | Tumor: {t_dice:.4f}"
+                    f"Loss: {loss_val:.4f} | Vessel: {v_dice:.4f} | Tumor: {t_str}"
                 )
                 sys.stdout.flush()
 

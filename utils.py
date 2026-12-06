@@ -38,12 +38,16 @@ class ForegroundDiceLoss(nn.Module):
         )
 
         fg_dice = dice_per_class[1:]
-        loss = 1.0 - fg_dice.mean()
+        fg_present = y_sum[1:] > 0
+        if fg_present.any():
+            loss = 1.0 - fg_dice[fg_present].mean()
+        else:
+            loss = inputs.sum() * 0.0
         return loss, fg_dice.detach()
 
 
 class CompoundLoss(nn.Module):
-    def __init__(self, n_classes=3, weights=(0.1, 4.0, 3.0), alpha=0.3, beta=0.7):
+    def __init__(self, n_classes=3, weights=(0.25, 3.0, 3.0), alpha=0.3, beta=0.7):
         super().__init__()
         self.alpha = alpha
         self.beta = beta

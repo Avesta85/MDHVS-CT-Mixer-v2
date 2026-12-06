@@ -8,10 +8,11 @@ import numpy as np
 import torch
 import torch.backends.cudnn as cudnn
 from medpy import metric
+from scipy import ndimage
 from tqdm import tqdm
 
 from config import get_config
-from dataloader.hv_dataloader import split_patient_files
+from dataloader.hv_dataloader import split_patient_files, window_and_normalize_ct
 from networks.CTMixer.CTMixer import CTMixer
 
 
@@ -79,6 +80,12 @@ def parse_args():
         help="Whether to enforce deterministic evaluation",
     )
     parser.add_argument(
+        "--no_postproc",
+        action="store_true",
+        default=False,
+        help="Disable 3D small connected-component false-positive filtering",
+    )
+    parser.add_argument(
         "--opts",
         help="Modify config options using 'KEY VALUE' pairs",
         default=None,
@@ -130,6 +137,28 @@ def compute_3d_hd95(pred, gt, voxel_spacing=(1.0, 1.0, 1.0)):
         return 50.0 
     else:
         return 0.0
+
+
+def remove_small_3d_components(binary_mask, min_voxels):
+    if min_voxels <= 0 or not np.any(binary_mask):
+        return binary_mask
+    structure = np.ones((3, 3, 3), dtype=np.int8)
+    labeled, num_features = ndimage.label(binary_mask, structure=structure)
+    if num_features == 0:
+        return binary_mask
+    counts = np.bincount(labeled.ravel())
+    counts[0] = 0
+    keep = counts >= min_voxels
+    return keep[labeled]
+
+
+def postprocess_prediction_volume(pred_vol, min_vessel_voxels=20, min_tumor_voxels=60):
+    cleaned = np.zeros_like(pred_vol, dtype=np.uint8)
+    vessel_clean = remove_small_3d_components(pred_vol == 1, min_voxels=min_vessel_voxels)
+    tumor_clean = remove_small_3d_components(pred_vol == 2, min_voxels=min_tumor_voxels)
+    cleaned[vessel_clean] = 1
+    cleaned[tumor_clean] = 2
+    return cleaned
 
 
 def predict_volume_25d(model, img_vol, batch_size=16, device="cuda"):
@@ -208,7 +237,10 @@ def evaluate_dataset(args, config, model, device):
     for idx, img_path in enumerate(tqdm(image_paths, desc=f"Evaluating [{args.split}]")):
         case_name = os.path.basename(img_path).replace(".nii.gz", "").replace(".nii", "")
         img_nii = nib.load(img_path, mmap=False)
-        img_vol = img_nii.get_fdata(caching="unchanged", dtype=np.float32)
+        raw_vol = img_nii.get_fdata(caching="unchanged", dtype=np.float32)
+        img_vol = window_and_normalize_ct(
+            raw_vol, hu_min=config.DATA.HU_MIN, hu_max=config.DATA.HU_MAX
+        ).astype(np.float32)
         voxel_spacing = img_nii.header.get_zooms()[:3]
 
         pred_vol = predict_volume_25d(
@@ -217,6 +249,8 @@ def evaluate_dataset(args, config, model, device):
             batch_size=args.batch_size,
             device=device,
         )
+        if not args.no_postproc:
+            pred_vol = postprocess_prediction_volume(pred_vol)
 
         if label_paths is not None:
             lbl_path = label_paths[idx]

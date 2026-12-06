@@ -5,6 +5,8 @@ DATA:
   BATCH_SIZE: 8
   NUM_WORKERS: 0
   MODE: "2.5d"
+  HU_MIN: -100.0
+  HU_MAX: 250.0
 
 MODEL:
   NAME: "ctmixer"
@@ -18,6 +20,7 @@ MODEL:
 
 TRAIN:
   EPOCHS: 40
-  BASE_LR: 0.001
+  BASE_LR: 0.0005
+  WARMUP_EPOCHS: 2
 
 OUTPUT_DIR: "./outputs/CTMixer"
