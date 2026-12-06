@@ -104,12 +104,15 @@ def set_seed(seed=1234, deterministic=False):
 
 
 def build_model(config, device):
+    is_resuming = bool(config.MODEL.RESUME and os.path.isfile(config.MODEL.RESUME))
     model = CTMixer(
         config=config,
         img_size=config.DATA.IMG_SIZE,
         num_classes=config.MODEL.NUM_CLASSES,
+        pretrained_backbone=not is_resuming,
     )
-    model.load(config)
+    if not is_resuming:
+        model.load(config)
     model = model.to(device)
 
     total_params = sum(p.numel() for p in model.parameters())

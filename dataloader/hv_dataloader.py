@@ -32,12 +32,14 @@ class HepaticVesselDataset(Dataset):
         img_size=352,
         is_train=True,
         keep_empty_prob=0.2,
+        transform=None,
     ):
         self.patient_records = patient_records
         self.mode = mode.lower()
         self.img_size = img_size
         self.is_train = is_train
         self.keep_empty_prob = keep_empty_prob
+        self.transform = transform
 
         self.img_volumes = []
         self.lbl_volumes = []
@@ -135,8 +137,13 @@ class HepaticVesselDataset(Dataset):
         if lbl_vol is not None:
             mask_slice = lbl_vol[:, :, z]
 
-            if self.is_train and random.random() > 0.5:
-                img_slice, mask_slice = random_rot_flip(img_slice, mask_slice)
+            if self.is_train:
+                if self.transform is not None:
+                    augmented = self.transform(image=img_slice , mask= mask_slice)
+                    img_slice = augmented["image"]
+                    mask_slice = augmented["mask"]
+                elif random.random() > 0.5 :
+                    img_slice, mask_slice = random_rot_flip(img_slice, mask_slice)
 
             if img_slice.shape[0] != self.img_size or img_slice.shape[1] != self.img_size:
                 img_slice = cv2.resize(
@@ -206,14 +213,23 @@ def build_dataloaders(
     img_size=352,
     val_ratio=0.2,
     seed=42,
+    train_transform=None,
 ):
     train_recs, val_recs = split_patient_files(dataset_root, val_ratio=val_ratio, seed=seed)
 
     train_dataset = HepaticVesselDataset(
-        train_recs, mode=mode, img_size=img_size, is_train=True
+        train_recs,
+        mode=mode,
+        img_size=352 if img_size is None else img_size,
+        is_train=True,
+        transform=train_transform,
     )
     val_dataset = HepaticVesselDataset(
-        val_recs, mode=mode, img_size=img_size, is_train=False
+        val_recs,
+        mode=mode,
+        img_size=352 if img_size is None else img_size,
+        is_train=False,
+        transform=None,
     )
 
     g = torch.Generator()

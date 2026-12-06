@@ -43,7 +43,7 @@ class ForegroundDiceLoss(nn.Module):
 
 
 class CompoundLoss(nn.Module):
-    def __init__(self, n_classes=3, weights=(0.2, 4.0, 2.0), alpha=0.4, beta=0.6):
+    def __init__(self, n_classes=3, weights=(0.1, 4.0, 3.0), alpha=0.3, beta=0.7):
         super().__init__()
         self.alpha = alpha
         self.beta = beta
@@ -73,13 +73,15 @@ def mask_to_color(mask):
 
 
 def calculate_metric_percase(pred, gt):
-    pred[pred > 0] = 1
-    gt[gt > 0] = 1
+    pred = (pred > 0).astype(np.uint8)
+    gt = (gt > 0).astype(np.uint8)
     if pred.sum() > 0 and gt.sum() > 0:
         dice = metric.binary.dc(pred, gt)
         hd95 = metric.binary.hd95(pred, gt)
         return dice, hd95
-    elif pred.sum() > 0 and gt.sum() == 0:
+    elif pred.sum() == 0 and gt.sum() == 0:
         return 1.0, 0.0
+    elif pred.sum() > 0 and gt.sum() == 0:
+        return 0.0, 50.0
     else:
         return 0.0, 0.0

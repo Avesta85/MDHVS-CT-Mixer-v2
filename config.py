@@ -11,7 +11,7 @@ _C.DATA.DATASET = "HepaticVessel"
 _C.DATA.ROOT_PATH = "./dataset/HepaticVessel_Preprocessed_352"
 _C.DATA.IMG_SIZE = 352
 _C.DATA.BATCH_SIZE = 4
-_C.DATA.NUM_WORKERS = 2
+_C.DATA.NUM_WORKERS = 0
 _C.DATA.MODE = "2.5d"
 _C.DATA.PIN_MEMORY = True
 
@@ -40,23 +40,26 @@ _C.MODEL.CTMIXER.DROP_PATH_RATE = 0.1
 # Loss settings
 # -----------------------------------------------------------------------------
 _C.LOSS = CN()
-_C.LOSS.CLASS_WEIGHTS = [0.2, 4.0, 2.0]
-_C.LOSS.ALPHA = 0.4
-_C.LOSS.BETA = 0.6
+_C.LOSS.CLASS_WEIGHTS = [0.1, 4.0, 3.0]
+_C.LOSS.ALPHA = 0.3
+_C.LOSS.BETA = 0.7
 _C.LOSS.DEEP_SUPERVISION_WEIGHTS = [1.0, 0.5, 0.3, 0.1]
 
 # -----------------------------------------------------------------------------
 # Training settings
 # -----------------------------------------------------------------------------
 _C.TRAIN = CN()
-_C.TRAIN.EPOCHS = 150
+_C.TRAIN.EPOCHS = 40
 _C.TRAIN.BASE_LR = 1e-3
-_C.TRAIN.WEIGHT_DECAY = 0.05
+_C.TRAIN.WEIGHT_DECAY = 1e-4
 _C.TRAIN.VAL_FREQ = 1
 _C.TRAIN.OPTIMIZER = CN()
-_C.TRAIN.OPTIMIZER.NAME = "adam"
+_C.TRAIN.OPTIMIZER.NAME = "adamw"
 _C.TRAIN.OPTIMIZER.BETAS = (0.9, 0.99)
 _C.TRAIN.OPTIMIZER.EPS = 1e-8
+_C.TRAIN.MIN_LR = 1e-5
+_C.TRAIN.WARMUP_EPOCHS = 1
+
 
 # -----------------------------------------------------------------------------
 # Output settings

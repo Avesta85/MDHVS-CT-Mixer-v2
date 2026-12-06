@@ -2,13 +2,49 @@ import os
 import gc
 import sys
 import time
+import math
+import random
 import logging
+import cv2
+import numpy as np
+import albumentations as A
 import torch
 import torch.optim as optim
 from tensorboardX import SummaryWriter
 
 from utils import CompoundLoss, mask_to_color
 from dataloader.hv_dataloader import build_dataloaders
+
+
+def build_train_transform():
+    spatial_aug = A.Compose(
+        [
+            A.HorizontalFlip(p=0.5),
+            A.VerticalFlip(p=0.5),
+            A.Rotate(
+                limit=15,
+                interpolation=cv2.INTER_LINEAR,
+                border_mode=cv2.BORDER_REFLECT_101,
+                p=0.5,
+            ),
+        ]
+    )
+
+    def _transform(image, mask):
+        out = spatial_aug(image=image, mask=mask)
+        img_aug, mask_aug = out["image"], out["mask"]
+
+        if random.random() < 0.3:
+            img_std = float(np.std(img_aug))
+            if img_std > 1e-6:
+                noise = np.random.normal(
+                    0.0, 0.02 * img_std, size=img_aug.shape
+                ).astype(np.float32)
+                img_aug = img_aug + noise
+
+        return {"image": img_aug, "mask": mask_aug}
+
+    return _transform
 
 
 def setup_logger(snapshot_path):
@@ -41,6 +77,7 @@ def trainer_hepaticvessel(model, config):
     else:
         logging.warning("WARNING: CUDA is NOT available! Running on CPU!")
 
+    train_transform = build_train_transform()
     train_loader, val_loader = build_dataloaders(
         dataset_root=config.DATA.ROOT_PATH,
         batch_size=config.DATA.BATCH_SIZE,
@@ -48,6 +85,7 @@ def trainer_hepaticvessel(model, config):
         mode=config.DATA.MODE,
         img_size=config.DATA.IMG_SIZE,
         seed=config.SEED,
+        train_transform=train_transform,
     )
 
     criterion = CompoundLoss(
@@ -57,7 +95,7 @@ def trainer_hepaticvessel(model, config):
         beta=config.LOSS.BETA,
     ).to(device)
 
-    optimizer = optim.Adam(
+    optimizer = optim.AdamW(
         model.parameters(),
         lr=config.TRAIN.BASE_LR,
         betas=config.TRAIN.OPTIMIZER.BETAS,
@@ -67,8 +105,15 @@ def trainer_hepaticvessel(model, config):
 
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
+    max_epoch = config.TRAIN.EPOCHS
+    num_batches = len(train_loader)
+    max_iterations = max_epoch * num_batches
+    base_lr = config.TRAIN.BASE_LR
+    min_lr = config.TRAIN.MIN_LR
+
     start_epoch = 0
     iter_num = 0
+    schedule_start_iter = 0
     best_val_dice = 0.0
 
     if config.MODEL.RESUME and os.path.isfile(config.MODEL.RESUME):
@@ -76,11 +121,42 @@ def trainer_hepaticvessel(model, config):
         checkpoint = torch.load(config.MODEL.RESUME, map_location="cpu", weights_only=False)
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+
+        for parm_g in optimizer.param_groups:
+            parm_g["weight_decay"] = config.TRAIN.WEIGHT_DECAY
+
         if "scaler_state_dict" in checkpoint and use_amp:
             scaler.load_state_dict(checkpoint["scaler_state_dict"])
+
         start_epoch = checkpoint["epoch"] + 1
-        iter_num = checkpoint.get("iter_num", start_epoch * len(train_loader))
-        best_val_dice = checkpoint.get("best_val_dice", 0.0)
+        iter_num = checkpoint.get("iter_num", start_epoch * num_batches)
+
+        prev_start = checkpoint.get("schedule_start_iter", None)
+        prev_end = checkpoint.get("schedule_end_iter", None)
+        prev_base_lr = checkpoint.get("schedule_base_lr", None)
+
+        is_seamless_resume = (
+            prev_start is not None
+            and prev_end is not None
+            and prev_base_lr is not None
+            and iter_num < prev_end
+            and max_iterations == prev_end
+            and abs(base_lr - prev_base_lr) < 1e-9
+        )
+
+        if is_seamless_resume:
+            schedule_start_iter = prev_start
+            lr_mode_msg = (
+                f"continuing interrupted schedule [{schedule_start_iter} -> {max_iterations}]"
+            )
+        else:
+            schedule_start_iter = iter_num
+            lr_mode_msg = (
+                f"starting NEW Warmup+Cosine stage [{schedule_start_iter} -> {max_iterations}] "
+                f"with base_lr={base_lr:.2e}"
+            )
+
+        best_val_dice = checkpoint.get("best_val_fg_dice", 0.0)
 
         del checkpoint
         gc.collect()
@@ -88,17 +164,25 @@ def trainer_hepaticvessel(model, config):
             torch.cuda.empty_cache()
 
         logging.info(
-            f"Resumed from epoch {start_epoch} | best_val_dice: {best_val_dice:.4f}"
+            f"Resumed from epoch {start_epoch} ({lr_mode_msg}) | "
+            f"best_val_fg_dice: {best_val_dice:.4f}"
         )
 
+    if start_epoch >= max_epoch:
+        logging.warning(
+            f"Checkpoint already reached epoch {start_epoch} (>= target EPOCHS={max_epoch}). "
+            f"Increase --epochs (e.g., --epochs {start_epoch + 20}) to train further!"
+        )
+        return "Already reached max_epoch!"
+
     writer = SummaryWriter(os.path.join(snapshot_path, "log"))
-    max_epoch = config.TRAIN.EPOCHS
-    num_batches = len(train_loader)
-    max_iterations = max_epoch * num_batches
+    total_sched_iters = max(1, max_iterations - schedule_start_iter)
+    warmup_iters = config.TRAIN.WARMUP_EPOCHS * num_batches
     ds_weights = config.LOSS.DEEP_SUPERVISION_WEIGHTS
 
     logging.info(
-        f"{num_batches} iterations per epoch | {max_iterations} max iterations"
+        f"{num_batches} iterations per epoch | {max_iterations} max iterations | "
+        f"sched_iters: {total_sched_iters} (warmup: {warmup_iters})"
     )
     sys.stdout.flush()
 
@@ -108,6 +192,17 @@ def trainer_hepaticvessel(model, config):
         epoch_start_time = time.time()
 
         for i_batch, sampled_batch in enumerate(train_loader):
+            rel_iter = max(0, iter_num - schedule_start_iter)
+            if warmup_iters > 0 and rel_iter < warmup_iters:
+                lr_ = min_lr + (base_lr - min_lr) * (rel_iter / warmup_iters)
+            else:
+                cosine_iters = max(1, total_sched_iters - warmup_iters)
+                progress = min(1.0, max(0.0, (rel_iter - warmup_iters) / cosine_iters))
+                lr_ = min_lr + 0.5 * (base_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
+
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = lr_
+
             image_batch = sampled_batch["image"].to(device, non_blocking=True)
             mask_batch = sampled_batch["mask"].to(device, non_blocking=True)
 
@@ -132,10 +227,6 @@ def trainer_hepaticvessel(model, config):
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
-
-            lr_ = config.TRAIN.BASE_LR * max(0.0, 1.0 - iter_num / max_iterations) ** 0.9
-            for param_group in optimizer.param_groups:
-                param_group["lr"] = lr_
 
             iter_num += 1
             epoch_loss += loss.detach()
@@ -182,8 +273,10 @@ def trainer_hepaticvessel(model, config):
 
         model.eval()
         val_loss_sum = torch.zeros(1, device=device)
-        val_vessel_sum = torch.zeros(1, device=device)
-        val_tumor_sum = torch.zeros(1, device=device)
+        vessel_inter = torch.zeros(1, device=device, dtype=torch.float64)
+        vessel_denom = torch.zeros(1, device=device, dtype=torch.float64)
+        tumor_inter = torch.zeros(1, device=device, dtype=torch.float64)
+        tumor_denom = torch.zeros(1, device=device, dtype=torch.float64)
 
         with torch.no_grad():
             for val_batch in val_loader:
@@ -193,16 +286,27 @@ def trainer_hepaticvessel(model, config):
                 with torch.amp.autocast("cuda", enabled=use_amp):
                     pred0, pred1 = model(val_img)
                     ensemble_logits = 0.5 * (pred0 + pred1)
-                    v_loss, _, _, v_fg_dice = criterion(ensemble_logits, val_mask)
+                    v_loss, _, _, _ = criterion(ensemble_logits, val_mask)
 
                 val_loss_sum += v_loss.detach()
-                val_vessel_sum += v_fg_dice[0]
-                val_tumor_sum += v_fg_dice[1]
+
+                val_preds = torch.argmax(ensemble_logits, dim=1)
+
+                pred_v = val_preds == 1
+                gt_v = val_mask == 1
+                vessel_inter += (pred_v & gt_v).sum()
+                vessel_denom += pred_v.sum() + gt_v.sum()
+
+                pred_t = val_preds == 2
+                gt_t = val_mask == 2
+                tumor_inter += (pred_t & gt_t).sum()
+                tumor_denom += pred_t.sum() + gt_t.sum()
 
         num_val = max(1, len(val_loader))
         mean_val_loss = (val_loss_sum / num_val).item()
-        mean_val_vessel = (val_vessel_sum / num_val).item()
-        mean_val_tumor = (val_tumor_sum / num_val).item()
+        smooth = 1e-5
+        mean_val_vessel = ((2.0 * vessel_inter + smooth) / (vessel_denom + smooth)).item()
+        mean_val_tumor = ((2.0 * tumor_inter + smooth) / (tumor_denom + smooth)).item()
         mean_val_fg = 0.5 * (mean_val_vessel + mean_val_tumor)
 
         writer.add_scalar("val/loss", mean_val_loss, epoch_num + 1)
@@ -216,7 +320,8 @@ def trainer_hepaticvessel(model, config):
             f"Train Loss: {avg_epoch_loss:.4f} | "
             f"Val Loss: {mean_val_loss:.4f} | "
             f"Val Vessel Dice: {mean_val_vessel:.4f} | "
-            f"Val Tumor Dice: {mean_val_tumor:.4f}"
+            f"Val Tumor Dice: {mean_val_tumor:.4f} | "
+            f"Val Mean FG: {mean_val_fg:.4f}"
         )
         sys.stdout.flush()
 
@@ -226,16 +331,22 @@ def trainer_hepaticvessel(model, config):
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "scaler_state_dict": scaler.state_dict(),
+            "best_val_fg_dice": best_val_dice,
             "best_val_dice": best_val_dice,
+            "schedule_start_iter": schedule_start_iter,
+            "schedule_end_iter": max_iterations,
+            "schedule_base_lr": base_lr,
         }
 
-        if mean_val_vessel > best_val_dice:
-            best_val_dice = mean_val_vessel
+        if mean_val_fg > best_val_dice:
+            best_val_dice = mean_val_fg
+            checkpoint_payload["best_val_fg_dice"] = best_val_dice
             checkpoint_payload["best_val_dice"] = best_val_dice
             best_path = os.path.join(snapshot_path, "best_model.pth")
             torch.save(checkpoint_payload, best_path)
             logging.info(
-                f"--> New best model saved! Vessel Dice: {best_val_dice:.4f}"
+                f"--> New best model saved! Mean FG Dice: {best_val_dice:.4f} "
+                f"(Vessel: {mean_val_vessel:.4f}, Tumor: {mean_val_tumor:.4f})"
             )
 
         latest_path = os.path.join(snapshot_path, "latest_checkpoint.pth")
