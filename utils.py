@@ -78,16 +78,22 @@ def mask_to_color(mask):
     return color_mask.permute(2, 0, 1)
 
 
-def calculate_metric_percase(pred, gt):
-    pred = (pred > 0).astype(np.uint8)
-    gt = (gt > 0).astype(np.uint8)
-    if pred.sum() > 0 and gt.sum() > 0:
-        dice = metric.binary.dc(pred, gt)
-        hd95 = metric.binary.hd95(pred, gt)
+def calculate_metric_percase(pred, gt, voxel_spacing=None):
+    pred_bin = (pred > 0).astype(np.uint8)
+    gt_bin = (gt > 0).astype(np.uint8)
+    p_sum = int(pred_bin.sum())
+    g_sum = int(gt_bin.sum())
+
+    if p_sum > 0 and g_sum > 0:
+        dice = float(metric.binary.dc(pred_bin, gt_bin))
+        hd95 = float(metric.binary.hd95(pred_bin, gt_bin, voxelspacing=voxel_spacing))
         return dice, hd95
-    elif pred.sum() == 0 and gt.sum() == 0:
+    elif p_sum == 0 and g_sum == 0:
         return 1.0, 0.0
-    elif pred.sum() > 0 and gt.sum() == 0:
-        return 0.0, 50.0
     else:
-        return 0.0, 0.0
+        # Either False Positive (pred > 0, gt == 0) or False Negative (pred == 0, gt > 0)
+        spacing = voxel_spacing if voxel_spacing is not None else (1.0,) * pred_bin.ndim
+        diag_penalty = float(
+            np.sqrt(sum((dim * sp) ** 2 for dim, sp in zip(pred_bin.shape, spacing)))
+        )
+        return 0.0, diag_penalty

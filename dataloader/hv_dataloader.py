@@ -197,7 +197,7 @@ class HepaticVesselDataset(Dataset):
         return {"image": img_tensor, "case_id": case_id, "slice_idx": z}
 
 
-def split_patient_files(dataset_root, val_ratio=0.2, seed=42):
+def split_patient_files(dataset_root, val_ratio=0.10, test_ratio=0.20, seed=1234):
     images_dir = os.path.join(dataset_root, "imagesTr")
     labels_dir = os.path.join(dataset_root, "labelsTr")
 
@@ -220,14 +220,36 @@ def split_patient_files(dataset_root, val_ratio=0.2, seed=42):
     for img_p in image_files:
         cid = get_clean_id(img_p)
         if cid in label_map:
-            records.append({"image": img_p, "label": label_map[cid]})
+            records.append({"case_id": cid, "image": img_p, "label": label_map[cid]})
 
-    print(f">> [DataLoader] Matched {len(records)} patient volumes.", flush=True)
+    print(f">> [DataLoader] Matched {len(records)} labeled patient volumes.", flush=True)
     if len(records) == 0:
         raise ValueError(f"Found 0 matched image-label pairs in {dataset_root}!")
 
-    train_recs, val_recs = train_test_split(records, test_size=val_ratio, random_state=seed)
-    return train_recs, val_recs
+    # Step 1: Lock away Held-Out Test patients first (never touched during training/val)
+    trainval_recs, test_recs = train_test_split(
+        records, test_size=test_ratio, random_state=seed
+    )
+
+    # Step 2: Split remaining patients into Train and Validation
+    relative_val_ratio = val_ratio / max(1e-6, (1.0 - test_ratio))
+    train_recs, val_recs = train_test_split(
+        trainval_recs, test_size=relative_val_ratio, random_state=seed
+    )
+
+    train_ids = {r["case_id"] for r in train_recs}
+    val_ids = {r["case_id"] for r in val_recs}
+    test_ids = {r["case_id"] for r in test_recs}
+
+    if not (train_ids.isdisjoint(val_ids) and train_ids.isdisjoint(test_ids) and val_ids.isdisjoint(test_ids)):
+        raise RuntimeError("FATAL DATA LEAKAGE: Overlapping patient IDs detected across splits!")
+
+    print(
+        f">> [Split Verified - Zero Overlap] Train: {len(train_recs)} | "
+        f"Val: {len(val_recs)} | Held-Out Test: {len(test_recs)} (seed={seed})",
+        flush=True,
+    )
+    return train_recs, val_recs, test_recs
 
 
 def build_dataloaders(
@@ -236,13 +258,36 @@ def build_dataloaders(
     num_workers=0,
     mode="2.5d",
     img_size=352,
-    val_ratio=0.2,
-    seed=42,
+    val_ratio=0.10,
+    test_ratio=0.20,
+    seed=1234,
     hu_min=-100.0,
     hu_max=250.0,
     train_transform=None,
+    manifest_path=None,
 ):
-    train_recs, val_recs = split_patient_files(dataset_root, val_ratio=val_ratio, seed=seed)
+    train_recs, val_recs, test_recs = split_patient_files(
+        dataset_root, val_ratio=val_ratio, test_ratio=test_ratio, seed=seed
+    )
+
+    if manifest_path:
+        import json
+        manifest = {
+            "seed": seed,
+            "total_patients": len(train_recs) + len(val_recs) + len(test_recs),
+            "counts": {
+                "train": len(train_recs),
+                "val": len(val_recs),
+                "held_out_test": len(test_recs),
+            },
+            "zero_overlap_verified": True,
+            "train_case_ids": sorted([r["case_id"] for r in train_recs]),
+            "val_case_ids": sorted([r["case_id"] for r in val_recs]),
+            "held_out_test_case_ids": sorted([r["case_id"] for r in test_recs]),
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(manifest_path)), exist_ok=True)
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
 
     train_dataset = HepaticVesselDataset(
         train_recs,

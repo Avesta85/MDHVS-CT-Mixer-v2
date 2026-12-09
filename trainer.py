@@ -84,16 +84,20 @@ def trainer_hepaticvessel(model, config):
         logging.warning("WARNING: CUDA is NOT available! Running on CPU!")
 
     train_transform = build_train_transform()
+    manifest_path = os.path.join(snapshot_path, "split_manifest.json")
     train_loader, val_loader = build_dataloaders(
         dataset_root=config.DATA.ROOT_PATH,
         batch_size=config.DATA.BATCH_SIZE,
         num_workers=config.DATA.NUM_WORKERS,
         mode=config.DATA.MODE,
         img_size=config.DATA.IMG_SIZE,
+        val_ratio=config.DATA.VAL_RATIO,
+        test_ratio=config.DATA.TEST_RATIO,
         seed=config.SEED,
         hu_min=config.DATA.HU_MIN,
         hu_max=config.DATA.HU_MAX,
         train_transform=train_transform,
+        manifest_path=manifest_path,
     )
 
     criterion = CompoundLoss(
@@ -297,15 +301,14 @@ def trainer_hepaticvessel(model, config):
 
         model.eval()
         val_loss_sum = torch.zeros(1, device=device)
-        vessel_inter = torch.zeros(1, device=device, dtype=torch.float64)
-        vessel_denom = torch.zeros(1, device=device, dtype=torch.float64)
-        tumor_inter = torch.zeros(1, device=device, dtype=torch.float64)
-        tumor_denom = torch.zeros(1, device=device, dtype=torch.float64)
+        # Per-patient 3D voxel accumulators: cid -> [v_inter, v_pred, v_gt, t_inter, t_pred, t_gt]
+        patient_3d_counts = {}
 
         with torch.no_grad():
             for val_batch in val_loader:
                 val_img = val_batch["image"].to(device, non_blocking=True)
                 val_mask = val_batch["mask"].to(device, non_blocking=True)
+                case_ids = val_batch["case_id"]
 
                 with torch.amp.autocast("cuda", enabled=use_amp):
                     pred0, pred1 = model(val_img)
@@ -319,34 +322,63 @@ def trainer_hepaticvessel(model, config):
 
                 pred_v = val_preds == 1
                 gt_v = val_mask == 1
-                vessel_inter += (pred_v & gt_v).sum()
-                vessel_denom += pred_v.sum() + gt_v.sum()
+                v_inter_b = (pred_v & gt_v).sum(dim=(1, 2)).cpu().tolist()
+                v_pred_b = pred_v.sum(dim=(1, 2)).cpu().tolist()
+                v_gt_b = gt_v.sum(dim=(1, 2)).cpu().tolist()
 
                 pred_t = val_preds == 2
                 gt_t = val_mask == 2
-                tumor_inter += (pred_t & gt_t).sum()
-                tumor_denom += pred_t.sum() + gt_t.sum()
+                t_inter_b = (pred_t & gt_t).sum(dim=(1, 2)).cpu().tolist()
+                t_pred_b = pred_t.sum(dim=(1, 2)).cpu().tolist()
+                t_gt_b = gt_t.sum(dim=(1, 2)).cpu().tolist()
+
+                for b_idx, cid in enumerate(case_ids):
+                    acc = patient_3d_counts.get(cid)
+                    if acc is None:
+                        patient_3d_counts[cid] = [
+                            v_inter_b[b_idx],
+                            v_pred_b[b_idx],
+                            v_gt_b[b_idx],
+                            t_inter_b[b_idx],
+                            t_pred_b[b_idx],
+                            t_gt_b[b_idx],
+                        ]
+                    else:
+                        acc[0] += v_inter_b[b_idx]
+                        acc[1] += v_pred_b[b_idx]
+                        acc[2] += v_gt_b[b_idx]
+                        acc[3] += t_inter_b[b_idx]
+                        acc[4] += t_pred_b[b_idx]
+                        acc[5] += t_gt_b[b_idx]
+
+        def _exact_3d_dice(inter, p_sum, g_sum):
+            if p_sum == 0 and g_sum == 0:
+                return 1.0
+            if p_sum == 0 or g_sum == 0:
+                return 0.0
+            return (2.0 * inter) / (p_sum + g_sum)
 
         num_val = max(1, len(val_loader))
         mean_val_loss = (val_loss_sum / num_val).item()
-        smooth = 1e-5
-        mean_val_vessel = ((2.0 * vessel_inter + smooth) / (vessel_denom + smooth)).item()
-        mean_val_tumor = ((2.0 * tumor_inter + smooth) / (tumor_denom + smooth)).item()
+        vessel_3d_dices = [_exact_3d_dice(c[0], c[1], c[2]) for c in patient_3d_counts.values()]
+        tumor_3d_dices = [_exact_3d_dice(c[3], c[4], c[5]) for c in patient_3d_counts.values()]
+        mean_val_vessel = float(np.mean(vessel_3d_dices)) if vessel_3d_dices else 0.0
+        mean_val_tumor = float(np.mean(tumor_3d_dices)) if tumor_3d_dices else 0.0
         mean_val_fg = 0.5 * (mean_val_vessel + mean_val_tumor)
 
         writer.add_scalar("val/loss", mean_val_loss, epoch_num + 1)
-        writer.add_scalar("val/vessel_dice", mean_val_vessel, epoch_num + 1)
-        writer.add_scalar("val/tumor_dice", mean_val_tumor, epoch_num + 1)
-        writer.add_scalar("val/mean_fg_dice", mean_val_fg, epoch_num + 1)
+        writer.add_scalar("val/vessel_3d_dice", mean_val_vessel, epoch_num + 1)
+        writer.add_scalar("val/tumor_3d_dice", mean_val_tumor, epoch_num + 1)
+        writer.add_scalar("val/mean_fg_3d_dice", mean_val_fg, epoch_num + 1)
 
         total_epoch_time = (time.time() - epoch_start_time) / 60.0
         logging.info(
             f"==> Epoch [{epoch_num + 1}/{max_epoch}] ({total_epoch_time:.1f} min) | "
             f"Train Loss: {avg_epoch_loss:.4f} | "
             f"Val Loss: {mean_val_loss:.4f} | "
-            f"Val Vessel Dice: {mean_val_vessel:.4f} | "
-            f"Val Tumor Dice: {mean_val_tumor:.4f} | "
-            f"Val Mean FG: {mean_val_fg:.4f}"
+            f"Val 3D Vessel Dice: {mean_val_vessel:.4f} | "
+            f"Val 3D Tumor Dice: {mean_val_tumor:.4f} | "
+            f"Val 3D Mean FG: {mean_val_fg:.4f}"
         )
         sys.stdout.flush()
 

@@ -122,16 +122,32 @@ def process_training_dataset(
         new_ct_volume = np.round(new_ct_volume).astype(np.int16)
         new_lbl_volume = new_lbl_volume.astype(np.uint8)
 
-        # Update NIfTI headers to match data types
+        # Update NIfTI headers to match data types and resampled XY physical spacing
+        x_min, y_min, x_max, y_max = bbox
+        crop_h = max(1, y_max - y_min)
+        crop_w = max(1, x_max - x_min)
+        orig_zooms = img_obj.header.get_zooms()
+        new_zooms = (
+            float(orig_zooms[0]) * (crop_h / float(target_size[1])),
+            float(orig_zooms[1]) * (crop_w / float(target_size[0])),
+            float(orig_zooms[2]),
+        )
+
         img_header = img_obj.header.copy()
         img_header.set_data_dtype(np.int16)
+        img_header.set_zooms(new_zooms)
 
         lbl_header = lbl_obj.header.copy()
         lbl_header.set_data_dtype(np.uint8)
+        lbl_header.set_zooms(new_zooms)
+
+        new_affine = img_obj.affine.copy()
+        new_affine[:3, 0] *= crop_h / float(target_size[1])
+        new_affine[:3, 1] *= crop_w / float(target_size[0])
 
         # Save compressed NIfTI files
-        out_img_obj = nib.Nifti1Image(new_ct_volume, affine=img_obj.affine, header=img_header)
-        out_lbl_obj = nib.Nifti1Image(new_lbl_volume, affine=lbl_obj.affine, header=lbl_header)
+        out_img_obj = nib.Nifti1Image(new_ct_volume, affine=new_affine, header=img_header)
+        out_lbl_obj = nib.Nifti1Image(new_lbl_volume, affine=new_affine, header=lbl_header)
 
         nib.save(out_img_obj, os.path.join(images_out_dir, fname))
         nib.save(out_lbl_obj, os.path.join(labels_out_dir, fname))
@@ -179,12 +195,27 @@ def process_testing_dataset(
 
         new_ct_volume = np.round(new_ct_volume).astype(np.int16)
 
-        # Update NIfTI header
+        # Update NIfTI header and resampled XY physical spacing
+        x_min, y_min, x_max, y_max = bbox
+        crop_h = max(1, y_max - y_min)
+        crop_w = max(1, x_max - x_min)
+        orig_zooms = img_obj.header.get_zooms()
+        new_zooms = (
+            float(orig_zooms[0]) * (crop_h / float(target_size[1])),
+            float(orig_zooms[1]) * (crop_w / float(target_size[0])),
+            float(orig_zooms[2]),
+        )
+
         img_header = img_obj.header.copy()
         img_header.set_data_dtype(np.int16)
+        img_header.set_zooms(new_zooms)
+
+        new_affine = img_obj.affine.copy()
+        new_affine[:3, 0] *= crop_h / float(target_size[1])
+        new_affine[:3, 1] *= crop_w / float(target_size[0])
 
         # Save compressed image
-        out_img_obj = nib.Nifti1Image(new_ct_volume, affine=img_obj.affine, header=img_header)
+        out_img_obj = nib.Nifti1Image(new_ct_volume, affine=new_affine, header=img_header)
         nib.save(out_img_obj, os.path.join(images_out_dir, fname))
         
         
