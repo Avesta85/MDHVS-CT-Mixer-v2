@@ -105,72 +105,76 @@ class FIBlock(nn.Module):
         self.activation = nn.ReLU(inplace=True)
 
     def forward(self, c, t):
-        c_in = self.squeeze_inc(c) # [B, C, H , W]
-        t_in = self.squeeze_int(t) # [B, C, H , W]
-        
-        batch_size = c_in.shape[0]
-        channel = c_in.shape[1]
-        height = c_in.shape[2]
-        width = c_in.shape[3]
-        
-        c_in = c_in.view(batch_size,channel,-1).permute(0, 2, 1) # [B, H*W, C]
-        c_res = c_in
-        c_in = self.ln_c(c_in) # [B, H*W, C]
-        t_in = t_in.view(batch_size,channel,-1).permute(0, 2, 1) # [B, H*W, C]
-        t_res = t_in
-        t_in = self.ln_t(t_in) # [B, H*W, C]
-        
-        B, N, C = c_in.shape
-        
-        q_c = self.q_c(c_in).reshape(B, height,width, C).permute(0,3,1,2) # [B, C, H, W]
-        q_t = self.q_t(t_in).reshape(B, height,width, C).permute(0,3,1,2) # [B, C, H, W]
-        q_ct = torch.cat([q_c, q_t],dim=1) # [B, 2C, H, W]
-        q_ct = self.q_ct(q_ct) # [B,C,H,W]
-        q_ct_out = q_ct
-        q_ct = q_ct.view(batch_size, channel, -1).permute(0, 2, 1) # [B, H * W, C]
-        q_ct = q_ct.reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 1, 3) # [B, num_head, H*W, C // num_head]
-        
-        if self.sr_ratio > 1:
-            k_c = self.sr_k_c(c_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
-            k_c = self.activation(self.k_c(k_c.view(B, C, -1).permute(0, 2, 1))) # [B, H/S*W/S, C]
-            k_c = k_c.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
-            
-            k_t = self.sr_k_t(t_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
-            k_t = self.activation(self.k_t(k_t.view(B, C, -1).permute(0, 2, 1))) # [B, H/S*W/S, C]
-            k_t = k_t.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
-            
-            v_c = self.sr_v_c(c_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
-            v_c = self.v_c(v_c.view(B, C, -1).permute(0, 2, 1)) # [B, H/S*W/S, C]
-            v_c = v_c.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
-            
-            v_t = self.sr_v_t(t_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
-            v_t = self.v_t(v_t.view(B, C, -1).permute(0, 2, 1)) # [B, H/S*W/S, C]
-            v_t = v_t.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
-            
-        else:    
-            k_c = self.activation(self.k_c(c_in)) # [B, H*W, C]
-            k_c = k_c.reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H*W]
-            
-            k_t = self.activation(self.k_t(t_in)) # [B, H*W, C]
-            k_t = k_t.reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H*W]
-            
-            v_c = self.v_c(c_in).reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1)  # [B, num_head, C//num_head, H*W]
-            v_t = self.v_t(t_in).reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1)  # [B, num_head, C//num_head, H*W]
-        
-        kv_c = (k_c @ v_c.transpose(-2, -1)) # [B, num_head, C//num_head, C//num_head]
-        kv_t = (k_t @ v_t.transpose(-2, -1)) # [B, num_head, C//num_head, C//num_head]
-        
-        c_out = (q_ct @ kv_c).transpose(1, 2).reshape(B, N, C) # [B, H*W, C]
-        t_out = (q_ct @ kv_t).transpose(1, 2).reshape(B, N, C) # [B, H*W, C]
-        
-        c_out = self.proj_c(c_out) + c_res # [B, H*W, C]
-        t_out = self.proj_t(t_out) + t_res # [B, H*W, C]
-        c_out = c_out.permute(0, 2, 1).view(batch_size, channel, height, width) # [B, C, H, W]
-        t_out = t_out.permute(0, 2, 1).view(batch_size, channel, height, width) # [B, C, H, W]
-        c_out = self.expand_outc(c_out) + c
-        t_out = self.expand_outt(t_out) + t
+        orig_dtype = c.dtype
+        with torch.amp.autocast("cuda", enabled=False):
+            c = c.float()
+            t = t.float()
+            c_in = self.squeeze_inc(c) # [B, C, H , W]
+            t_in = self.squeeze_int(t) # [B, C, H , W]
 
-        return c_out, t_out , q_ct_out
+            batch_size = c_in.shape[0]
+            channel = c_in.shape[1]
+            height = c_in.shape[2]
+            width = c_in.shape[3]
+
+            c_in = c_in.view(batch_size, channel, -1).permute(0, 2, 1) # [B, H*W, C]
+            c_res = c_in
+            c_in = self.ln_c(c_in) # [B, H*W, C]
+            t_in = t_in.view(batch_size, channel, -1).permute(0, 2, 1) # [B, H*W, C]
+            t_res = t_in
+            t_in = self.ln_t(t_in) # [B, H*W, C]
+
+            B, N, C = c_in.shape
+
+            q_c = self.q_c(c_in).reshape(B, height, width, C).permute(0, 3, 1, 2) # [B, C, H, W]
+            q_t = self.q_t(t_in).reshape(B, height, width, C).permute(0, 3, 1, 2) # [B, C, H, W]
+            q_ct = torch.cat([q_c, q_t], dim=1) # [B, 2C, H, W]
+            q_ct = self.q_ct(q_ct) # [B,C,H,W]
+            q_ct_out = q_ct
+            q_ct = q_ct.view(batch_size, channel, -1).permute(0, 2, 1) # [B, H * W, C]
+            q_ct = q_ct.reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 1, 3) # [B, num_head, H*W, C // num_head]
+
+            if self.sr_ratio > 1:
+                k_c = self.sr_k_c(c_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
+                k_c = self.activation(self.k_c(k_c.view(B, C, -1).permute(0, 2, 1))) # [B, H/S*W/S, C]
+                k_c = k_c.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
+
+                k_t = self.sr_k_t(t_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
+                k_t = self.activation(self.k_t(k_t.view(B, C, -1).permute(0, 2, 1))) # [B, H/S*W/S, C]
+                k_t = k_t.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
+
+                v_c = self.sr_v_c(c_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
+                v_c = self.v_c(v_c.view(B, C, -1).permute(0, 2, 1)) # [B, H/S*W/S, C]
+                v_c = v_c.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
+
+                v_t = self.sr_v_t(t_in.permute(0, 2, 1).reshape(B, C, height, width)) # [B, C, H/S, W/S]
+                v_t = self.v_t(v_t.view(B, C, -1).permute(0, 2, 1)) # [B, H/S*W/S, C]
+                v_t = v_t.reshape(B, -1, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H/S*W/S]
+
+            else:
+                k_c = self.activation(self.k_c(c_in)) # [B, H*W, C]
+                k_c = k_c.reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H*W]
+
+                k_t = self.activation(self.k_t(t_in)) # [B, H*W, C]
+                k_t = k_t.reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H*W]
+
+                v_c = self.v_c(c_in).reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H*W]
+                v_t = self.v_t(t_in).reshape(B, N, self.num_heads, C // self.num_heads).permute(0, 2, 3, 1) # [B, num_head, C//num_head, H*W]
+
+            kv_c = k_c @ v_c.transpose(-2, -1) # [B, num_head, C//num_head, C//num_head]
+            kv_t = k_t @ v_t.transpose(-2, -1) # [B, num_head, C//num_head, C//num_head]
+
+            c_out = (q_ct @ kv_c).transpose(1, 2).reshape(B, N, C) # [B, H*W, C]
+            t_out = (q_ct @ kv_t).transpose(1, 2).reshape(B, N, C) # [B, H*W, C]
+
+            c_out = self.proj_c(c_out) + c_res # [B, H*W, C]
+            t_out = self.proj_t(t_out) + t_res # [B, H*W, C]
+            c_out = c_out.permute(0, 2, 1).view(batch_size, channel, height, width) # [B, C, H, W]
+            t_out = t_out.permute(0, 2, 1).view(batch_size, channel, height, width) # [B, C, H, W]
+            c_out = self.expand_outc(c_out) + c
+            t_out = self.expand_outt(t_out) + t
+
+        return c_out.to(orig_dtype), t_out.to(orig_dtype), q_ct_out.to(orig_dtype)
 
 
     def initialize(self):

@@ -56,9 +56,11 @@ class CompoundLoss(nn.Module):
         self.dice_loss = ForegroundDiceLoss(n_classes=n_classes)
 
     def forward(self, logits, targets):
-        ce = F.cross_entropy(logits, targets.long(), weight=self.class_weights)
-        dice, fg_dice = self.dice_loss(logits, targets, softmax=True)
-        total_loss = self.alpha * ce + self.beta * dice
+        with torch.amp.autocast("cuda", enabled=False):
+            logits_fp32 = logits.float()
+            ce = F.cross_entropy(logits_fp32, targets.long(), weight=self.class_weights)
+            dice, fg_dice = self.dice_loss(logits_fp32, targets, softmax=True)
+            total_loss = self.alpha * ce + self.beta * dice
         return total_loss, ce.detach(), dice.detach(), fg_dice
 
 

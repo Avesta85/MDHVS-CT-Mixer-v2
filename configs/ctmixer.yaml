@@ -19,8 +19,9 @@ MODEL:
     NUM_HEADS: [1, 2, 5, 8]
 
 TRAIN:
-  EPOCHS: 40
-  BASE_LR: 0.0005
+  EPOCHS: 30
+  BASE_LR: 0.0003
+  CLIP_GRAD: 1.0
   WARMUP_EPOCHS: 2
 
 OUTPUT_DIR: "./outputs/CTMixer"

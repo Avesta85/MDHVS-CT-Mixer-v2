@@ -111,7 +111,7 @@ def trainer_hepaticvessel(model, config):
         weight_decay=config.TRAIN.WEIGHT_DECAY,
     )
 
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", init_scale=16384.0, enabled=use_amp)
 
     max_epoch = config.TRAIN.EPOCHS
     num_batches = len(train_loader)
@@ -220,20 +220,32 @@ def trainer_hepaticvessel(model, config):
             with torch.amp.autocast("cuda", enabled=use_amp):
                 out2, out3, out4, out5 = model(image_batch)
 
-                loss2, ce2, dice2, fg_dice2 = criterion(out2, mask_batch)
-                loss3, _, _, _ = criterion(out3, mask_batch)
-                loss4, _, _, _ = criterion(out4, mask_batch)
-                loss5, _, _, _ = criterion(out5, mask_batch)
+            loss2, ce2, dice2, fg_dice2 = criterion(out2.float(), mask_batch)
+            loss3, _, _, _ = criterion(out3.float(), mask_batch)
+            loss4, _, _, _ = criterion(out4.float(), mask_batch)
+            loss5, _, _, _ = criterion(out5.float(), mask_batch)
 
-                # out5 is FIBlock2 (stride 4) and out4 is FIBlock1 (stride 8)
-                loss = (
-                    ds_weights[0] * loss2
-                    + ds_weights[1] * loss3
-                    + ds_weights[2] * loss5
-                    + ds_weights[3] * loss4
-                ) / ds_weight_sum
+            # out5 is FIBlock2 (stride 4) and out4 is FIBlock1 (stride 8)
+            loss = (
+                ds_weights[0] * loss2
+                + ds_weights[1] * loss3
+                + ds_weights[2] * loss5
+                + ds_weights[3] * loss4
+            ) / ds_weight_sum
+
+            if not torch.isfinite(loss):
+                logging.warning(
+                    f"Warning: Non-finite loss at Epoch {epoch_num + 1} Iter {i_batch + 1}; skipping step."
+                )
+                optimizer.zero_grad(set_to_none=True)
+                iter_num += 1
+                continue
 
             scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(
+                model.parameters(), max_norm=config.TRAIN.CLIP_GRAD
+            )
             scaler.step(optimizer)
             scaler.update()
 
@@ -297,8 +309,9 @@ def trainer_hepaticvessel(model, config):
 
                 with torch.amp.autocast("cuda", enabled=use_amp):
                     pred0, pred1 = model(val_img)
-                    ensemble_logits = 0.5 * (pred0 + pred1)
-                    v_loss, _, _, _ = criterion(ensemble_logits, val_mask)
+
+                ensemble_logits = 0.5 * (pred0.float() + pred1.float())
+                v_loss, _, _, _ = criterion(ensemble_logits, val_mask)
 
                 val_loss_sum += v_loss.detach()
 
@@ -361,14 +374,19 @@ def trainer_hepaticvessel(model, config):
                 f"(Vessel: {mean_val_vessel:.4f}, Tumor: {mean_val_tumor:.4f})"
             )
 
-        latest_path = os.path.join(snapshot_path, "latest_checkpoint.pth")
-        torch.save(checkpoint_payload, latest_path)
+        if math.isfinite(avg_epoch_loss) and math.isfinite(mean_val_loss):
+            latest_path = os.path.join(snapshot_path, "latest_checkpoint.pth")
+            torch.save(checkpoint_payload, latest_path)
 
-        if (epoch_num + 1) % config.SAVE_FREQ == 0:
-            periodic_path = os.path.join(
-                snapshot_path, f"epoch_{epoch_num + 1}.pth"
+            if (epoch_num + 1) % config.SAVE_FREQ == 0:
+                periodic_path = os.path.join(
+                    snapshot_path, f"epoch_{epoch_num + 1}.pth"
+                )
+                torch.save(checkpoint_payload, periodic_path)
+        else:
+            logging.warning(
+                "Skipping latest_checkpoint.pth save due to non-finite epoch loss!"
             )
-            torch.save(checkpoint_payload, periodic_path)
 
     writer.close()
     return "Training Finished!"

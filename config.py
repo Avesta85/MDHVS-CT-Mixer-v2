@@ -51,9 +51,10 @@ _C.LOSS.DEEP_SUPERVISION_WEIGHTS = [1.0, 0.5, 0.3, 0.1]
 # Training settings
 # -----------------------------------------------------------------------------
 _C.TRAIN = CN()
-_C.TRAIN.EPOCHS = 40
-_C.TRAIN.BASE_LR = 5e-4
+_C.TRAIN.EPOCHS = 30
+_C.TRAIN.BASE_LR = 3e-4
 _C.TRAIN.WEIGHT_DECAY = 1e-4
+_C.TRAIN.CLIP_GRAD = 1.0
 _C.TRAIN.VAL_FREQ = 1
 _C.TRAIN.OPTIMIZER = CN()
 _C.TRAIN.OPTIMIZER.NAME = "adamw"
